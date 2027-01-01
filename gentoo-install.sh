@@ -98,7 +98,7 @@ inside() {
   done
   if [[ -n $DESKTOP ]]; then
     if has gnome; then DM=gdm; pkgs+=(gnome-base/gdm)
-    elif has plasma; then DM=sddm; pkgs+=(x11-misc/sddm)
+    elif has plasma; then DM=sddm; pkgs+=(gui-apps/sddm)
     else DM=lightdm; pkgs+=(x11-misc/lightdm x11-misc/lightdm-gtk-greeter)
     fi
     install x11-base/xorg-server media-video/pipewire media-video/wireplumber "${pkgs[@]}"
@@ -134,6 +134,7 @@ inside() {
   grub-mkconfig -o /boot/grub/grub.cfg
 
   id "$USERNAME" &>/dev/null || useradd -m -G wheel,audio,video,usb -s /bin/bash "$USERNAME"
+  mkdir -p -m 750 /etc/sudoers.d
   echo "%wheel ALL=(ALL:ALL) ALL" > /etc/sudoers.d/wheel
   chmod 440 /etc/sudoers.d/wheel
   # Extras go last: a failure here must not stop the system from booting
