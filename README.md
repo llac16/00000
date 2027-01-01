@@ -1,5 +1,8 @@
 # Gentoo installer
 
+        ( WARNING )
+**AI HELPED IN THE MAKING OF THIS**
+
 Interactive Gentoo installer for 64-bit Intel/AMD PCs (UEFI or BIOS).
 
 **It erases the whole disk you choose.**
@@ -21,5 +24,5 @@ Duel-Booting Doesnt Work Yet
 
 
 ( WARNING )
-AI HELPED IN THE MAKING OF THIS
+**AI HELPED IN THE MAKING OF THIS**
 
