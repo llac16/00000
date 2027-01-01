@@ -1,6 +1,5 @@
 # Gentoo installer
-
-        ( WARNING )
+( WARNING )
 **AI HELPED IN THE MAKING OF THIS**
 
 Interactive Gentoo installer for 64-bit Intel/AMD PCs (UEFI or BIOS).
