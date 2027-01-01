@@ -1,10 +1,10 @@
 # Gentoo installer
 
-Interactive Gentoo install for 64-bit Intel/AMD PCs (UEFI or BIOS).
+Interactive Gentoo installer for 64-bit Intel/AMD PCs (UEFI or BIOS).
 
-**It erases the whole disk you choose. No dual boot. Secure Boot must be off.**
+**It erases the whole disk you choose.**
 
-1. Boot a Gentoo live USB (the LiveGUI image is easiest) and connect to the internet.
+1. Boot a Gentoo live USB (the LiveGUI image is easiest) and connect to the internet if you dont have ethernet.
 2. Run:
 
        git clone https://github.com/llac16/GI.git
@@ -14,3 +14,12 @@ Interactive Gentoo install for 64-bit Intel/AMD PCs (UEFI or BIOS).
 3. Set up your choices in the main menu, choose Install, then wait for "Done!" and `reboot`.
 
 If it stops with an error: `sudo bash gentoo-install.sh --resume`
+
+Needed Stuff
+Secure-Boot Needs to be off (Like most other Lunix-distros)
+Duel-Booting Doesnt Work Yet
+
+
+( WARNING )
+AI HELPED IN THE MAKING OF THIS
+
