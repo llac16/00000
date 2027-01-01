@@ -19,7 +19,7 @@ If it stops with an error: `sudo bash gentoo-install.sh --resume`
 
 Needed Stuff
 Secure-Boot Needs to be off (Like most other Lunix-distros)
-Duel-Booting Doesnt Work Yet
+Duel-Booting Does Work
 
 
 ( WARNING )
