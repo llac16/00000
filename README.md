@@ -1,4 +1,4 @@
-# Gentoo installer
+
 ( WARNING )
 **AI HELPED IN THE MAKING OF THIS**
 
