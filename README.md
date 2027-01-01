@@ -17,7 +17,7 @@ Interactive Gentoo installer for 64-bit Intel/AMD PCs (UEFI or BIOS).
 
 If it stops with an error: `sudo bash gentoo-install.sh --resume`
 
-Needed Stuff
+Need Stuff
 Secure-Boot Needs to be off (Like most other Lunix-distros)
 
 Duel-Booting Does Work (BETA) Do Not Recommed Using Duel Booting Yet
