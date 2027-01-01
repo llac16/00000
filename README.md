@@ -23,6 +23,4 @@ Secure-Boot Needs to be off (Like most other Lunix-distros)
 Duel-Booting Does Work (BETA) Do Not Recommed Using Duel Booting Yet
 
 
-( WARNING )
-**AI HELPED IN THE MAKING OF THIS**
 
