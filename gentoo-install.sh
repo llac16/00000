@@ -30,6 +30,78 @@ new_hash() {
 
 has() { [[ " $DESKTOP " == *" $1 "* ]]; }
 
+find_esp() {
+  lsblk -lnpo NAME,PARTTYPE "$1" | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"{print $1; exit}'
+}
+
+# Largest unallocated area on a disk, as: start_sector sector_count
+free_space() {
+  sfdisk -qF "$1" | awk '$1 ~ /^[0-9]+$/ && $3+0 > m {m=$3+0; s=$1} END {print s+0, m+0}'
+}
+
+# Make swap and root inside free space only. Sets SWAP_PART and ROOT_PART.
+make_dual_partitions() {
+  local disk=$1 swap_gb=$2 start count mib end swap_len root_start
+  mib=$(( 1048576 / $(blockdev --getss "$disk" 2>/dev/null || echo 512) ))
+  read -r start count < <(free_space "$disk")
+  end=$(( (start + count) / mib * mib ))
+  start=$(( (start + mib - 1) / mib * mib ))
+  swap_len=$(( swap_gb * 1024 * mib ))
+  root_start=$(( start + swap_len ))
+  (( end - root_start >= 30 * 1024 * mib )) \
+    || die "Not enough free space. You need 30 GB plus swap, unallocated."
+  printf 'start=%s, size=%s, type=S\nstart=%s, size=%s, type=L\n' \
+    "$start" "$swap_len" "$root_start" "$(( end - root_start ))" \
+    | sfdisk --append --wipe-partitions always "$disk"
+  SWAP_PART=$(sfdisk -d "$disk" | awk -F'[ ,=:]+' -v s="$start" '$2=="start" && $3==s {print $1}')
+  ROOT_PART=$(sfdisk -d "$disk" | awk -F'[ ,=:]+' -v s="$root_start" '$2=="start" && $3==s {print $1}')
+  [[ -n $SWAP_PART && -n $ROOT_PART ]] || die "Could not find the new partitions."
+}
+
+# Name the system stored in a mounted folder (prints nothing if none is found)
+detect_os() {
+  local r f n
+  for r in "$1" "$1/@" "$1/root"; do   # the last two are common btrfs layouts
+    if [[ -e $r/etc/NIXOS || -d $r/nix/store ]]; then echo "NixOS"; return; fi
+    if [[ -d $r/Windows/System32 ]]; then echo "Windows"; return; fi
+    for f in "$r/usr/lib/os-release" "$r/etc/os-release"; do
+      [[ -f $f && ! -L $f ]] || continue
+      n=$(sed -n 's/^PRETTY_NAME=//p' "$f" | tr -d "\"'")
+      echo "${n:-Linux}"; return
+    done
+  done
+}
+
+# One line for every partition on a disk, without writing to any of them
+scan_disk() {
+  local part fs size os dir opts tmp
+  tmp=$(mktemp -d)
+  for part in $(lsblk -lnpo NAME,TYPE "$1" | awk '$2=="part"{print $1}'); do
+    fs=$(blkid -s TYPE -o value "$part" || true)
+    size=$(lsblk -dno SIZE "$part" | tr -d ' ')
+    os=""
+    case $fs in
+      ext*|xfs|btrfs|ntfs)
+        opts=ro
+        [[ $fs == ext[34] ]] && opts=ro,noload
+        [[ $fs == xfs ]] && opts=ro,norecovery
+        dir=$(findmnt -nfo TARGET "$part" || true)
+        if [[ -n $dir ]]; then
+          os=$(detect_os "$dir")
+        elif mount -o "$opts" "$part" "$tmp" 2>/dev/null; then
+          os=$(detect_os "$tmp")
+          umount "$tmp"
+        else
+          os="could not look inside"
+        fi ;;
+      crypto_LUKS) os="encrypted, cannot look inside" ;;
+      LVM2_member) os="LVM, cannot look inside" ;;
+    esac
+    echo "$part  $size  ${fs:-unknown}  ${os:-no system found}"
+  done
+  rmdir "$tmp"
+}
+
 # ---------------- inside the new system ----------------
 inside() {
   # shellcheck disable=SC1090
@@ -123,15 +195,25 @@ inside() {
     fi
   fi
 
-  install sys-boot/grub
+  if [[ $MODE == dual ]]; then
+    echo "sys-boot/grub mount" > /etc/portage/package.use/grub
+    install sys-boot/grub sys-boot/os-prober
+    sed -i '/GRUB_DISABLE_OS_PROBER/d' /etc/default/grub
+    echo "GRUB_DISABLE_OS_PROBER=false" >> /etc/default/grub
+  else
+    install sys-boot/grub
+  fi
   if [[ $FIRMWARE == uefi ]]; then
-    # --removable also writes the fallback boot path, for fussy firmware
     grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=Gentoo
-    grub-install --target=x86_64-efi --efi-directory=/efi --removable
+    # The fallback path may belong to the other OS when dual booting, so leave it alone
+    [[ $MODE == dual ]] || grub-install --target=x86_64-efi --efi-directory=/efi --removable
   else
     grub-install --target=i386-pc "$DISK"
   fi
   grub-mkconfig -o /boot/grub/grub.cfg
+  if [[ $MODE == dual ]] && ! grep -q '(on /dev/' /boot/grub/grub.cfg; then
+    echo "WARNING: your other OS was not added to GRUB. Use your PC's boot menu key to start it." >> /root/install-warnings.txt
+  fi
 
   id "$USERNAME" &>/dev/null || useradd -m -G wheel,audio,video,usb -s /bin/bash "$USERNAME"
   mkdir -p -m 750 /etc/sudoers.d
@@ -176,14 +258,17 @@ enter_chroot() {
   echo; echo "Done! Remove the USB stick and type: reboot"
 }
 
-mount_target() {
+mount_root() {
   mkdir -p "$MNT"
-  mountpoint -q "$MNT" || mount "$(part "$1" 3)" "$MNT"
-  if [[ $2 == uefi ]]; then
+  mountpoint -q "$MNT" || mount "$1" "$MNT"
+}
+
+mount_rest() {
+  if [[ -n $1 ]]; then
     mkdir -p "$MNT/efi"
-    mountpoint -q "$MNT/efi" || mount "$(part "$1" 1)" "$MNT/efi"
+    mountpoint -q "$MNT/efi" || mount "$1" "$MNT/efi"
   fi
-  swapon "$(part "$1" 2)" 2>/dev/null || true
+  swapon "$2" 2>/dev/null || true
 }
 
 main() {
@@ -193,22 +278,28 @@ main() {
   local firmware=bios; [[ -d /sys/firmware/efi ]] && firmware=uefi
 
   if [[ ${1:-} == --resume ]]; then
-    lsblk -dpo NAME,SIZE,MODEL
-    local d; read -rp "Disk you were installing to (e.g. /dev/sda): " d
-    mount_target "$d" "$firmware"
+    lsblk -po NAME,SIZE,FSTYPE
+    local r; read -rp "Your Gentoo ROOT partition (the big ext4 one, e.g. /dev/sda3): " r
+    mount_root "$r"
     [[ -f $MNT/$CONF_NAME ]] || die "Nothing to resume. Start again without --resume."
+    local EFI_PART SWAP_PART
+    # shellcheck disable=SC1090
+    source "$MNT/$CONF_NAME"
+    mount_rest "${EFI_PART:-}" "${SWAP_PART:-}"
     enter_chroot; return
   fi
 
   command -v dialog >/dev/null || die "'dialog' is missing. Use an official Gentoo live USB."
   trap - ERR   # pressing Cancel in a menu just quits
+  local MODE=erase EFI_PART="" SWAP_PART="" ROOT_PART=""
   local DISK="" INIT=openrc DESKTOP="plasma" EXTRA="" HOST=gentoo USERNAME="" VIDEO=intel
   local TIMEZONE=Europe/London LOCALE=en_GB.UTF-8 KEYMAP=uk SWAP=8
   local ROOT_HASH="" USER_HASH="" choice=disk v h name info state args disks
   while true; do
     choice=$(ui --title "Main menu" --default-item "$choice" --ok-label Select --cancel-label Quit \
-      --menu "Pick a setting to change, then choose Install" 23 72 14 \
+      --menu "Pick a setting to change, then choose Install" 24 72 15 \
       disk    "Disk:          ${DISK:-NOT SET}" \
+      mode    "Install type:  $([[ $MODE == dual ]] && echo 'dual boot, keep other OS' || echo 'erase whole disk')" \
       init    "Init system:   $INIT" \
       desktop "Desktops/WMs:  ${DESKTOP:-none (text only)}" \
       extra   "Extra apps:    ${EXTRA:-none}" \
@@ -227,7 +318,11 @@ main() {
         disks=()
         while read -r name info; do disks+=("$name" "${info:-disk}"); done \
           < <(lsblk -dpno NAME,SIZE,MODEL -e 7,11)
-        v=$(menu "Disk to ERASE" "${disks[@]}") && DISK=$v ;;
+        v=$(menu "Disk to install to" "${disks[@]}") || continue
+        DISK=$v
+        ui --no-collapse --title "Found on $DISK" --msgbox "$(scan_disk "$DISK")" 18 76 >/dev/tty ;;
+      mode)
+        v=$(menu "Install type" erase "Wipe the whole disk" dual "Keep Windows or Linux, use free space") && MODE=$v ;;
       init)
         v=$(menu "Init system" openrc "Gentoo default" systemd "Needed for GNOME") && INIT=$v
         if [[ $INIT == openrc ]] && has gnome; then INIT=systemd; msg "GNOME needs systemd. Untick GNOME first to use OpenRC."; fi ;;
@@ -282,22 +377,42 @@ LIST
           msg "Set the disk, user account and root password first."
           continue
         fi
-        ui --title "LAST WARNING" --defaultno --yesno \
-          "EVERYTHING on $DISK will be destroyed.\n\nInstall now?" 10 60 >/dev/tty && break ;;
+        local found warning="EVERYTHING on $DISK will be destroyed. THESE WILL BE DELETED:"
+        found=$(scan_disk "$DISK")
+        if [[ $MODE == dual ]]; then
+          if [[ $firmware != uefi ]]; then msg "Dual boot needs UEFI mode."; continue; fi
+          EFI_PART=$(find_esp "$DISK")
+          if [[ -z $EFI_PART ]]; then msg "No EFI partition on $DISK. Pick the disk your other OS is on."; continue; fi
+          read -r v h < <(free_space "$DISK")
+          if (( h * $(blockdev --getss "$DISK") < (30 + SWAP) * 1073741824 )); then
+            msg "Not enough free space. Shrink your other OS first, leaving at least $((30 + SWAP)) GB unallocated."
+            continue
+          fi
+          warning="Gentoo will go in the free space on $DISK. THESE EXISTING PARTITIONS WILL BE KEPT (back up anyway):"
+        fi
+        ui --no-collapse --title "LAST WARNING" --defaultno --yesno "$warning\n\n$found\n\nInstall now?" 20 76 >/dev/tty && break ;;
     esac
   done
   clear
   trap 'echo; echo "FAILED at line $LINENO. Fix the error, then run: bash $SELF --resume"' ERR
 
-  local first="size=1GiB, type=U"
-  [[ $firmware == bios ]] && first="size=1MiB, type=21686148-6449-6E6F-744E-656564454649"
-  printf 'label: gpt\n%s\nsize=%sGiB, type=S\ntype=L\n' "$first" "$SWAP" \
-    | sfdisk --wipe always --wipe-partitions always "$DISK"
-  udevadm settle
-  [[ $firmware == uefi ]] && mkfs.vfat -F 32 "$(part "$DISK" 1)"
-  mkswap "$(part "$DISK" 2)"
-  mkfs.ext4 -F "$(part "$DISK" 3)"
-  mount_target "$DISK" "$firmware"
+  if [[ $MODE == dual ]]; then
+    make_dual_partitions "$DISK" "$SWAP"
+    udevadm settle
+  else
+    local first="size=1GiB, type=U"
+    [[ $firmware == bios ]] && first="size=1MiB, type=21686148-6449-6E6F-744E-656564454649"
+    printf 'label: gpt\n%s\nsize=%sGiB, type=S\ntype=L\n' "$first" "$SWAP" \
+      | sfdisk --wipe always --wipe-partitions always "$DISK"
+    udevadm settle
+    [[ $firmware == uefi ]] && { EFI_PART=$(part "$DISK" 1); mkfs.vfat -F 32 "$EFI_PART"; }
+    SWAP_PART=$(part "$DISK" 2)
+    ROOT_PART=$(part "$DISK" 3)
+  fi
+  mkswap "$SWAP_PART"
+  mkfs.ext4 -F "$ROOT_PART"
+  mount_root "$ROOT_PART"
+  mount_rest "$EFI_PART" "$SWAP_PART"
   chronyd -q || true
 
   local flavour=$INIT
@@ -324,14 +439,14 @@ GRUB_PLATFORMS="$([[ $firmware == uefi ]] && echo efi-64 || echo pc)"
 CONF
 
   {
-    echo "UUID=$(blkid -s UUID -o value "$(part "$DISK" 3)") / ext4 defaults,noatime 0 1"
-    echo "UUID=$(blkid -s UUID -o value "$(part "$DISK" 2)") none swap sw 0 0"
-    [[ $firmware == uefi ]] && echo "UUID=$(blkid -s UUID -o value "$(part "$DISK" 1)") /efi vfat umask=0077 0 2"
+    echo "UUID=$(blkid -s UUID -o value "$ROOT_PART") / ext4 defaults,noatime 0 1"
+    echo "UUID=$(blkid -s UUID -o value "$SWAP_PART") none swap sw 0 0"
+    [[ $firmware == uefi ]] && echo "UUID=$(blkid -s UUID -o value "$EFI_PART") /efi vfat umask=0077 0 2"
     true
   } > etc/fstab
 
   local FIRMWARE=$firmware
-  declare -p EXTRA DISK INIT DESKTOP HOST USERNAME TIMEZONE LOCALE KEYMAP VIDEO FIRMWARE ROOT_HASH USER_HASH \
+  declare -p MODE EFI_PART SWAP_PART ROOT_PART EXTRA DISK INIT DESKTOP HOST USERNAME TIMEZONE LOCALE KEYMAP VIDEO FIRMWARE ROOT_HASH USER_HASH \
     | sed 's/^declare -[-a-z]* //' > "$MNT/$CONF_NAME"
   cd /
   enter_chroot
